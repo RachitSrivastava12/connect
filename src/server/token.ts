@@ -24,6 +24,7 @@
  */
 import type { Credential, PostToken, TokenAnswer, TokenResponse } from "./credential";
 import { refreshTokenExpiresAt, tenancyHeaders } from "./oauth";
+import { INVALID_CLIENT_MESSAGE, isTokenRefusal } from "./refusal";
 import {
   OneConnectError,
   type OneConnectTokenStore,
@@ -173,6 +174,15 @@ export function createTokenCredential(
         return next;
       }
       if (isDeadGrant(answer)) return retire(userId, current, answer.status);
+      // One refused the app, not the grant: a wrong or regenerated client
+      // secret, or an app paused or deleted. The grant may be fine, so the
+      // tokens are kept.
+      if (answer.status === 401 && answer.error === "invalid_client")
+        throw new OneConnectError(
+          "invalid_key",
+          INVALID_CLIENT_MESSAGE,
+          answer.status,
+        );
       // A server error, a rate limit, a misconfigured secret: nothing says
       // the grant is gone, so keep the tokens and let the caller retry.
       throw new OneConnectError(
@@ -242,8 +252,17 @@ export function createTokenCredential(
     // Queued like every other change, so a refresh in flight cannot
     // save tokens back after the disconnect resolved.
     disconnect: (userId) => locked(userId, () => tokenStore.clearTokens(userId)),
-    // A dead grant surfaces at the refresh, before any call is made.
-    refusal: () => null,
+    // A dead grant surfaces at the refresh. The client refreshes once when
+    // One refuses a token and retries the call, so a refusal read here
+    // came right after a refresh that succeeded.
+    refusal: (status, body) =>
+      isTokenRefusal(status, body)
+        ? new OneConnectError(
+            "request_failed",
+            "One refused the user's access token right after refreshing it. Nothing stored was changed; try again.",
+            status,
+          )
+        : null,
     getAccessToken,
     getTokens: (userId) => tokenStore.loadTokens(userId),
     refreshTokens,

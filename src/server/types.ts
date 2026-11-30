@@ -390,17 +390,28 @@ export interface RunActionResult {
 
 /**
  * - `not_connected`: nothing is stored for this user.
- * - `reconnect_required` (key mode): One will not act for this user.
- *   Their consent was revoked, or the app is deactivated. What the app
- *   stored is kept; ask the user to connect again.
+ * - `reconnect_required` (key mode): the user's grant is gone. They revoked
+ *   it, or left the space they granted from. What the app stored is kept;
+ *   ask the user to connect again.
  * - `refresh_failed` (token mode): One declared the grant dead (revoked,
  *   expired or reused). The tokens were cleared; ask the user to connect
  *   again.
+ * - `app_paused` (key mode): the app is paused in the One dashboard. Its
+ *   owner resumes it there; users need not connect again.
+ * - `invalid_key`: One did not accept the app's own credential. Key mode:
+ *   the connect key is wrong, was deleted, or its app was deleted. Token
+ *   mode: the client secret is wrong or was regenerated, or the app is
+ *   paused or deleted. Nothing stored was changed.
  * - `request_failed`: One answered with an error or could not be
  *   reached. Nothing stored was changed, so retry later.
  */
 export type OneConnectErrorCode =
-  "not_connected" | "reconnect_required" | "refresh_failed" | "request_failed";
+  | "not_connected"
+  | "reconnect_required"
+  | "refresh_failed"
+  | "app_paused"
+  | "invalid_key"
+  | "request_failed";
 
 export class OneConnectError extends Error {
   readonly code: OneConnectErrorCode;

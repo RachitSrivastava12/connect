@@ -493,14 +493,14 @@ describe("key mode", () => {
     expect(await oneConnect.isConnected("u1")).toBe(true);
   });
 
-  it("reports a connect key One does not accept as a request failure, not a disconnect", async () => {
+  it("reports a connect key One does not accept as invalid_key, not a disconnect", async () => {
     users.users.set("u1", CONNECT_USER_ID);
     fetchMock.mockResolvedValueOnce(bare(401));
     const error = await client()
       .listConnections("u1")
       .catch((caught) => caught);
     expect(error).toBeInstanceOf(OneConnectError);
-    expect(error.code).toBe("request_failed");
+    expect(error.code).toBe("invalid_key");
     expect(error.status).toBe(401);
     expect(error.message).toMatch(/connect key/);
     // The message names the problem, never the key.
@@ -556,7 +556,7 @@ describe("key mode", () => {
         method: "GET",
         path: "/x",
       }),
-    ).rejects.toMatchObject({ code: "request_failed", status: 401 });
+    ).rejects.toMatchObject({ code: "invalid_key", status: 401 });
   });
 
   it("returns a call the grant does not cover as blockedByGrant, like token mode", async () => {

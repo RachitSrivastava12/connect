@@ -45,9 +45,13 @@ const accessToken = await oneConnect.getAccessToken(userId); // when the app nee
 
 ## What differs from key mode
 
-- When the user revokes access, the next refresh throws `refresh_failed`
-  (not `reconnect_required`) and the tokens are cleared. Ask them to
-  connect again.
+- When the user revokes access, the next call throws `refresh_failed`
+  (not `reconnect_required`) and the tokens are cleared: One refuses the
+  token, the client refreshes once, and One refuses the refresh. Ask them
+  to connect again.
+- When the app is paused, or its client secret is wrong, calls throw
+  `invalid_key` and the tokens are kept. Token mode cannot tell the two
+  apart; check the app in the dashboard.
 - A call outside the grant comes back as in key mode: `403`,
   `blockedByGrant: true`, `refusal: "grant"`.
 - `getMcpToken` returns the user's access token. After the user revokes,

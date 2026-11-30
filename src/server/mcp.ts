@@ -13,12 +13,12 @@
  * being deleted or the app being paused ends it on its next call. The
  * user's space is not sent: the grant already carries it.
  */
+import { CONNECT_USER_HEADER, SECRET_HEADER } from "./key";
 import {
-  CONNECT_USER_HEADER,
-  KEY_NOT_ACCEPTED_MESSAGE,
+  APP_PAUSED_MESSAGE,
+  INVALID_KEY_MESSAGE,
   RECONNECT_REQUIRED_MESSAGE,
-  SECRET_HEADER,
-} from "./key";
+} from "./refusal";
 import {
   OneConnectError,
   type GetMcpTokenOptions,
@@ -28,9 +28,6 @@ import {
 /** A bearer is reused until this close to expiry, so an agent run never
  *  starts on one about to lapse. */
 const REUSE_MARGIN_MS = 60_000;
-
-/** One's refusals that only the user connecting again repairs. */
-const RECONNECT_REFUSALS = new Set(["invalid_grant", "unauthorized_client"]);
 
 type Attempt =
   | { ok: true; token: OneConnectMcpToken }
@@ -49,15 +46,19 @@ function refusal(status: number, error: string | undefined): Attempt {
         status,
       ),
     };
+  // The connect key, deleted or never this app's.
   if (status === 401 && error === "invalid_client")
     return {
       ok: false,
       retry: false,
-      error: new OneConnectError(
-        "request_failed",
-        KEY_NOT_ACCEPTED_MESSAGE,
-        status,
-      ),
+      error: new OneConnectError("invalid_key", INVALID_KEY_MESSAGE, status),
+    };
+  // The app is paused in the One dashboard.
+  if (status === 403 && error === "unauthorized_client")
+    return {
+      ok: false,
+      retry: false,
+      error: new OneConnectError("app_paused", APP_PAUSED_MESSAGE, status),
     };
   if (status === 403 && error === "invalid_scope")
     return {
@@ -69,7 +70,8 @@ function refusal(status: number, error: string | undefined): Attempt {
         status,
       ),
     };
-  if (status === 403 && error && RECONNECT_REFUSALS.has(error))
+  // No live grant: revoked, the user left its space, or the app deleted.
+  if (status === 403 && error === "invalid_grant")
     return {
       ok: false,
       retry: false,

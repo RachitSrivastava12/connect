@@ -82,7 +82,8 @@ the server keeps differs.
 |---|---|---|
 | Server keeps | one connect key for the app, one string per user | an access and a refresh token per user |
 | Expires | nothing | yes; the app runs a daily refresh job |
-| User revoked | next call throws `reconnect_required` | next refresh throws `refresh_failed` |
+| User revoked | next call throws `reconnect_required` | next call throws `refresh_failed` |
+| App paused | next call throws `app_paused` | next call throws `invalid_key` |
 | Call outside the grant | `403`, `blockedByGrant: true` | the same |
 | The app's agent on One's MCP server | `getMcpToken` mints a 15-minute bearer | `getMcpToken` returns the user's access token |
 | The app's agent on the One CLI | `ONE_SECRET` and `ONE_CONNECT_USER_ID` | not available |
@@ -101,7 +102,8 @@ or later.
 1. Install the SDK first, because the config file imports it:
    `npm install @withone/connect`.
 2. Find the tool slugs: `one --agent platforms`.
-3. Write `one.connect.ts` at the project root.
+3. Write `one.connect.ts` at the project root. If `package.json` says
+   `"type": "commonjs"`, name it `one.connect.mts` instead.
 
 ```ts
 import { defineConnectApp } from "@withone/connect/config";
@@ -422,9 +424,11 @@ Errors are `OneConnectError` with a `code` and, when One answered, a
 | `code` | Meaning | Do |
 |---|---|---|
 | `not_connected` | Nothing is stored for this user. | Show the Connect button. |
-| `reconnect_required` | Key mode: One will not act for this user; they revoked access, or the app is deactivated. The stored value is kept. | Ask the user to connect again. |
+| `reconnect_required` | Key mode: this user's grant is gone. They revoked it, or left the space they granted from. The stored value is kept. | Ask the user to connect again. |
 | `refresh_failed` | Token mode: the grant is gone. The tokens are cleared. | Ask the user to connect again. |
-| `request_failed` | One answered with an error or could not be reached. Nothing stored changed. It also covers what a retry cannot fix: a path placeholder with no value in `pathParams`, an action id One does not have (`status` `404`), a connect key One does not accept (`status` `401`). | Read `error.message` and `error.status`, then retry later or fix the call. |
+| `app_paused` | Key mode: the app is paused in the One dashboard. Every user gets it. | Tell the app's owner to resume it. Do not ask users to connect again. |
+| `invalid_key` | One did not accept the app's own credential. Key mode: the connect key is wrong or was deleted, or the app was deleted. Token mode: the client secret is wrong or was regenerated, or the app is paused or deleted. | Tell the app's owner. Key mode: make a new key on the app's page and update `ONE_CONNECT_KEY`. |
+| `request_failed` | One answered with an error or could not be reached. Nothing stored changed. It also covers what a retry cannot fix: a path placeholder with no value in `pathParams`, an action id One does not have (`status` `404`). | Read `error.message` and `error.status`, then retry later or fix the call. |
 
 ```ts
 import { OneConnectError } from "@withone/connect/server";
@@ -435,6 +439,8 @@ try {
 } catch (error) {
   if (error instanceof OneConnectError && RECONNECT.includes(error.code)) {
     // show the Connect button again
+  } else if (error instanceof OneConnectError && ["app_paused", "invalid_key"].includes(error.code)) {
+    // the app's own setup: log error.message for its owner; users can do nothing
   } else throw error;
 }
 ```
