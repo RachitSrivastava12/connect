@@ -176,7 +176,7 @@ describe("getMcpToken in key mode", () => {
     await oneConnect.getMcpToken("u1");
     await expect(
       oneConnect.getMcpToken("u1", { fresh: true }),
-    ).rejects.toMatchObject({ code: "request_failed", status: 401 });
+    ).rejects.toMatchObject({ code: "invalid_key", status: 401 });
     expect((await oneConnect.getMcpToken("u1")).accessToken).toBe(
       "after-new-key",
     );
@@ -268,27 +268,35 @@ describe("getMcpToken in key mode", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("reads a key One does not accept as request_failed, with the key-mode message", async () => {
+  it("reads a key One does not accept as invalid_key, with the key-mode message", async () => {
     fetchMock.mockResolvedValueOnce(refused(401, "invalid_client"));
     const error = await client()
       .getMcpToken("u1")
       .catch((e) => e);
     expect(error).toBeInstanceOf(OneConnectError);
-    expect(error).toMatchObject({ code: "request_failed", status: 401 });
-    expect(error.message).toMatch(/did not accept the connect key/);
+    expect(error).toMatchObject({ code: "invalid_key", status: 401 });
+    expect(error.message).toMatch(/didn't accept the connect key/);
+    expect(error.message).not.toContain(CONNECT_KEY);
   });
 
-  it.each(["invalid_grant", "unauthorized_client"])(
-    "reads %s as reconnect_required and keeps the stored value",
-    async (code) => {
-      fetchMock.mockResolvedValueOnce(refused(403, code));
-      await expect(client().getMcpToken("u1")).rejects.toMatchObject({
-        code: "reconnect_required",
-        status: 403,
-      });
-      expect(users.users.get("u1")).toBe(CONNECT_USER_ID);
-    },
-  );
+  it("reads invalid_grant as reconnect_required and keeps the stored value", async () => {
+    fetchMock.mockResolvedValueOnce(refused(403, "invalid_grant"));
+    await expect(client().getMcpToken("u1")).rejects.toMatchObject({
+      code: "reconnect_required",
+      status: 403,
+    });
+    expect(users.users.get("u1")).toBe(CONNECT_USER_ID);
+  });
+
+  it("reads unauthorized_client as app_paused: the app is paused, not the user", async () => {
+    fetchMock.mockResolvedValueOnce(refused(403, "unauthorized_client"));
+    const error = await client()
+      .getMcpToken("u1")
+      .catch((e) => e);
+    expect(error).toMatchObject({ code: "app_paused", status: 403 });
+    expect(error.message).toMatch(/paused in the One dashboard/);
+    expect(users.users.get("u1")).toBe(CONNECT_USER_ID);
+  });
 
   it("reads invalid_scope as reconnect_required, naming the missing scope", async () => {
     fetchMock.mockResolvedValueOnce(refused(403, "invalid_scope"));

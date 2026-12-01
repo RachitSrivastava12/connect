@@ -13,6 +13,16 @@
 import type { Credential, TokenResponse } from "./credential";
 import { tenancyHeaders } from "./oauth";
 import {
+  APP_PAUSED_MESSAGE,
+  INVALID_KEY_MESSAGE,
+  KEY_REFUSAL_TYPE,
+  LEGACY_RECONNECT_MESSAGE,
+  ONE_SAYS,
+  RECONNECT_REQUIRED_MESSAGE,
+  isBareRefusal,
+  oneErrorBody,
+} from "./refusal";
+import {
   OneConnectError,
   type OneConnectUserReference,
   type OneConnectUserStore,
@@ -29,23 +39,17 @@ export const CONNECT_USER_HEADER = "X-One-Connect-User-Id";
 const ORGANIZATION_HEADER = "X-One-Organization-Id";
 const PROJECT_HEADER = "X-One-Project-Id";
 
-/** What key mode says when One refuses the user or the key. Calls and
- *  MCP token mints share them. */
-export const RECONNECT_REQUIRED_MESSAGE =
-  "One will not act for this user: their consent was revoked, or the app is deactivated. Ask the user to connect again. If every user fails, check that the connect key is for this environment and that the app is active.";
-export const KEY_NOT_ACCEPTED_MESSAGE =
-  "One did not accept the connect key. Check that it is this app's connect key, minted on the app's page in the One dashboard.";
-
 /**
  * The one value an app stores per user, as a string for one column:
  * `cu_…`, then the space the user granted from when it is not their
  * personal one (`cu_…;org=<id>;project=<id>`).
  *
- * The space travels with the id because One resolves a call's tenant
- * from headers: a grant made from an organization lives there, and a
- * call that names none runs in the user's personal space and reaches
- * nothing. In token mode the access token names the space on every
- * call; here there is no token after the exchange, so it is kept.
+ * The space travels with the id so every call names it. A call that names
+ * none acts in the space the grant covers when it covers exactly one, so
+ * a bare id reaches the space the user granted from; naming it keeps the
+ * call there whatever the grant covers. In token mode the access token
+ * names the space on every call; here there is no token after the
+ * exchange, so it is kept.
  */
 export function encodeUserReference(reference: OneConnectUserReference): string {
   const parts = [reference.connectUserId];
@@ -67,12 +71,45 @@ export function parseUserReference(value: string): OneConnectUserReference | nul
 }
 
 /**
- * One answers a credential it will not accept with the bare status line
- * and nothing else. Anything richer came from the route or from the
- * provider behind a passthrough, and is not a verdict on the credential.
+ * One's refusal of the connect key or the user it names, as the error the
+ * app handles; null when the answer is about the call instead.
  */
-const isBareRefusal = (status: number, body: string, reason: string): boolean =>
-  body.trim() === `${status} ${reason}`;
+export function keyRefusal(status: number, body: string): OneConnectError | null {
+  const one = oneErrorBody(body);
+  if (one?.type === KEY_REFUSAL_TYPE) {
+    // The key itself, or a connect user id One cannot read.
+    if (status === 401)
+      return new OneConnectError("invalid_key", INVALID_KEY_MESSAGE, status);
+    if (status === 403) {
+      switch (one.message) {
+        case ONE_SAYS.grantNotFound:
+        case ONE_SAYS.tenantLeft:
+          return new OneConnectError(
+            "reconnect_required",
+            RECONNECT_REQUIRED_MESSAGE,
+            status,
+          );
+        case ONE_SAYS.appDeactivated:
+          return new OneConnectError("app_paused", APP_PAUSED_MESSAGE, status);
+        case ONE_SAYS.notAConnectKey:
+          return new OneConnectError("invalid_key", INVALID_KEY_MESSAGE, status);
+      }
+    }
+    return null;
+  }
+  // Older One APIs: the bare status line. A 403 then meant a consent that
+  // is gone, an app that is deactivated, or a call outside the grant; the
+  // caller asks One which before it reports this.
+  if (status === 403 && isBareRefusal(status, body, "Forbidden"))
+    return new OneConnectError(
+      "reconnect_required",
+      LEGACY_RECONNECT_MESSAGE,
+      status,
+    );
+  if (status === 401 && isBareRefusal(status, body, "Unauthorized"))
+    return new OneConnectError("invalid_key", INVALID_KEY_MESSAGE, status);
+  return null;
+}
 
 export interface KeyCredential extends Credential {
   getConnectUserId: (userId: string) => Promise<string | null>;
@@ -125,26 +162,9 @@ export function createKeyCredential(
     isConnected: async (userId) => (await load(userId)) !== null,
     disconnect: (userId) => userStore.clearUser(userId),
 
-    refusal: (status, body) => {
-      // One does not say which: the consent was revoked, was never given
-      // in this key's environment, or the app is deactivated. The saved id
-      // is kept either way, because it is the same id after a reconnect.
-      if (status === 403 && isBareRefusal(status, body, "Forbidden")) {
-        return new OneConnectError(
-          "reconnect_required",
-          RECONNECT_REQUIRED_MESSAGE,
-          status,
-        );
-      }
-      if (status === 401 && isBareRefusal(status, body, "Unauthorized")) {
-        return new OneConnectError(
-          "request_failed",
-          KEY_NOT_ACCEPTED_MESSAGE,
-          status,
-        );
-      }
-      return null;
-    },
+    // The saved id is kept whatever One says: it is the same id after a
+    // reconnect.
+    refusal: keyRefusal,
 
     getConnectUserId: async (userId) => (await load(userId))?.connectUserId ?? null,
   };

@@ -34,9 +34,9 @@ const { accessToken, expiresAt, url } = await oneConnect.getMcpToken(userId);
   `getMcpToken(userId, { fresh: true })` and retry once.
 - `getMcpToken` throws the codes of section 8 in `SKILL.md`:
   `not_connected` (nothing is stored for the user), `reconnect_required`
-  (key mode: the user revoked, or the app is paused), `refresh_failed`
-  (token mode: the grant is gone), `request_failed` (the key was not
-  accepted, or One could not mint).
+  (key mode: the user's grant is gone), `refresh_failed` (token mode: the
+  grant is gone), `app_paused` (the app is paused), `invalid_key` (the
+  connect key was not accepted), `request_failed` (One could not mint).
 - If `reconnect_required` comes with a message about the connections
   scope, the client's `scopes` option leaves the connections scopes out.
   Remove the option and ask the user to connect again.
@@ -60,7 +60,9 @@ exits 1 with `"code": "NODE_UPGRADE_REQUIRED"`.
 **The user's string.** `ONE_CONNECT_USER_ID` takes the whole string
 `saveUser` stored for the user, unchanged. Read it with the app's own
 `loadUser`, the function passed to `createOneConnect`. `getConnectUserId`
-returns only the bare `cu_…` id, which lands in the user's personal space.
+returns only the bare `cu_…` id. A bare id reaches the space the user
+granted from, but the stored string also names that space, so pass it
+whole.
 
 ```ts
 import { execFile } from "node:child_process";

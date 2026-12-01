@@ -41,6 +41,12 @@ import type { Credential, PostToken, TokenResponse } from "./credential";
 import { createKeyCredential } from "./key";
 import { createMcpTokens } from "./mcp";
 import {
+  KEY_REFUSAL_TYPE,
+  TOKEN_REFUSAL_TYPES,
+  isBareForbidden,
+  isTokenRefusal,
+} from "./refusal";
+import {
   DEFAULT_SCOPES,
   basicAuthorization,
   createPkceVerifier,
@@ -98,18 +104,16 @@ function oneRefusal(response: Response, data: unknown): OneRefusal | null {
     data !== null &&
     "correlationId" in (data as Record<string, unknown>);
   if (!fromOne) return null;
-  if (response.status === 403) return "grant";
+  // A refusal of the credential itself is never the grant: the user did
+  // not decline this action, One refused the key or token.
+  const type = (data as Record<string, unknown>).type;
+  const ofCredential =
+    type === KEY_REFUSAL_TYPE ||
+    (typeof type === "string" && TOKEN_REFUSAL_TYPES.includes(type));
+  if (response.status === 403) return ofCredential ? "one_error" : "grant";
   if (response.status === 402) return "plan_limit";
   if (response.status === 429) return "rate_limit";
   return "one_error";
-}
-
-/**
- * One's refusal of a call it will not let through: the bare status line
- * and nothing else. A provider's own 403 carries its own body.
- */
-function isBareForbidden(status: number, body: string): boolean {
-  return status === 403 && body.trim() === "403 Forbidden";
 }
 
 /**
@@ -565,48 +569,68 @@ export function createOneConnect(
   };
 
   /**
-   * Whether One still acts for this user at all, asked of the one route
-   * that needs nothing but the credential. Throws when the question
-   * itself cannot be answered, rather than guessing.
+   * `oneFetch` for the client's own calls. In token mode, when One refuses
+   * the access token, the pair is refreshed once and the call sent again,
+   * so a revoked grant is found on the first failing call rather than when
+   * the token expires: the refresh throws `refresh_failed` (and clears the
+   * tokens) when the grant is gone.
    */
-  const consentStands = async (
+  const callOne = async (
     userId: string,
-    refused: OneConnectError,
-  ): Promise<boolean> => {
-    const probe = await oneFetch(userId, "/connections/reachable?limit=1");
-    if (probe.ok) return true;
+    path: string,
+    init: RequestInit = {},
+  ): Promise<Response> => {
+    const response = await oneFetch(userId, path, init);
+    if (!tokenCredential || response.status !== 401) return response;
+    if (!isTokenRefusal(response.status, await response.clone().text()))
+      return response;
+    await tokenCredential.refreshTokens(userId);
+    return oneFetch(userId, path, init);
+  };
+
+  /**
+   * Whether One still acts for this user at all, asked of the one route
+   * that needs nothing but the credential: null when it does, else the
+   * error that says why not. Throws when the question itself cannot be
+   * answered, rather than guessing.
+   */
+  const consentVerdict = async (
+    userId: string,
+  ): Promise<OneConnectError | null> => {
+    const probe = await callOne(userId, "/connections/reachable?limit=1");
+    if (probe.ok) return null;
     const verdict = credential.refusal(probe.status, await probe.text());
-    if (verdict?.code === refused.code) return false;
-    throw (
-      verdict ??
-      new OneConnectError(
-        "request_failed",
-        `One could not confirm the user's consent (HTTP ${probe.status}). Nothing stored was changed; try again.`,
-        probe.status,
-      )
+    if (verdict) return verdict;
+    throw new OneConnectError(
+      "request_failed",
+      `One could not confirm the user's consent (HTTP ${probe.status}). Nothing stored was changed; try again.`,
+      probe.status,
     );
   };
 
   /**
    * Token mode's answer to the same question, after One refused a call
    * with a bare 403. If the route that needs nothing but the token still
-   * answers, the grant stands and it was the call One refused. If One
-   * refuses the token there too, the grant may be gone: a refresh settles
-   * it, and throws `refresh_failed` (clearing the tokens) when it is.
-   * Throws rather than guesses when One cannot say.
+   * answers, the grant stands and it was the call One refused. An older
+   * One API refused a token whose grant is gone with a bare 403 as well: a
+   * refresh settles it, and throws `refresh_failed` (clearing the tokens)
+   * when it is gone. Throws rather than guesses when One cannot say.
    */
   const tokenGrantStands = async (userId: string): Promise<boolean> => {
     const reachable = "/connections/reachable?limit=1";
-    let probe = await oneFetch(userId, reachable);
-    if (!probe.ok && (probe.status === 401 || probe.status === 403)) {
+    let probe = await callOne(userId, reachable);
+    if (isBareForbidden(probe.status, await probe.clone().text())) {
       await tokenCredential!.refreshTokens(userId);
       probe = await oneFetch(userId, reachable);
     }
     if (probe.ok) return true;
-    throw new OneConnectError(
-      "request_failed",
-      `One could not confirm the user's grant (HTTP ${probe.status}). Try again.`,
-      probe.status,
+    throw (
+      credential.refusal(probe.status, await probe.text()) ??
+      new OneConnectError(
+        "request_failed",
+        `One could not confirm the user's grant (HTTP ${probe.status}). Try again.`,
+        probe.status,
+      )
     );
   };
 
@@ -617,7 +641,7 @@ export function createOneConnect(
     limit: number,
     page: number,
   ): Promise<ConnectionsPage> => {
-    const response = await oneFetch(
+    const response = await callOne(
       userId,
       `/connections/reachable?limit=${limit}&page=${page}`,
     );
@@ -667,24 +691,26 @@ export function createOneConnect(
   };
 
   /**
-   * Turns a catalog refusal into the right error. A One API that does not
-   * take the credential on its catalog answers the same bare 403 as a
-   * consent that is gone; asking what the grant reaches tells them apart.
+   * Turns a catalog refusal into the right error. One words a refusal of
+   * the credential itself. A bare 403 leaves it open whether the consent
+   * is gone (older One APIs) or this API does not take the credential on
+   * its catalog; asking what the grant reaches tells them apart.
    */
   const catalogRefusal = async (
     userId: string,
     what: string,
     response: Response,
   ): Promise<OneConnectError> => {
-    const refused = credential.refusal(response.status, await response.text());
-    if (refused?.code === "reconnect_required") {
-      if (await consentStands(userId, refused))
-        return new OneConnectError(
-          "request_failed",
-          `One's ${what} refused the ${keyCredential ? "connect key" : "access token"} (HTTP 403) although the user's consent stands: this One API does not accept it on the ${what}.`,
-          response.status,
-        );
-      return refused;
+    const text = await response.text();
+    const refused = credential.refusal(response.status, text);
+    if (refused && isBareForbidden(response.status, text)) {
+      const verdict = await consentVerdict(userId);
+      if (verdict) return verdict;
+      return new OneConnectError(
+        "request_failed",
+        `One's ${what} refused the ${keyCredential ? "connect key" : "access token"} (HTTP 403) although the user's consent stands: this One API does not accept it on the ${what}.`,
+        response.status,
+      );
     }
     if (refused) return refused;
     return new OneConnectError(
@@ -710,7 +736,7 @@ export function createOneConnect(
   ): Promise<PlatformAction[]> => {
     const pageUrl = (page: number) =>
       `/knowledge?connectionPlatform=${encodeURIComponent(platform)}&limit=${CATALOG_PAGE_SIZE}&page=${page}`;
-    const first = await oneFetch(userId, pageUrl(1));
+    const first = await callOne(userId, pageUrl(1));
     if (!first.ok) throw await catalogRefusal(userId, "action catalog", first);
     const page1 = (await first.json()) as {
       rows?: Record<string, unknown>[];
@@ -719,7 +745,7 @@ export function createOneConnect(
     const pages = Math.min(Math.max(page1.pages ?? 1, 1), CATALOG_MAX_PAGES);
     const rest = await Promise.all(
       Array.from({ length: pages - 1 }, (_, index) =>
-        oneFetch(userId, pageUrl(index + 2))
+        callOne(userId, pageUrl(index + 2))
           .then((response) =>
             response.ok
               ? (response.json() as Promise<{
@@ -747,7 +773,7 @@ export function createOneConnect(
       [options.mode === "knowledge" ? "knowledgeAgent" : "executeAgent"]:
         "true",
     });
-    const response = await oneFetch(
+    const response = await callOne(
       userId,
       `/available-actions/search/${encodeURIComponent(platform)}?${params}`,
     );
@@ -768,7 +794,7 @@ export function createOneConnect(
     const cached = knowledgeCache.get(actionId);
     if (cached) return cached;
     const loading = (async () => {
-      const response = await oneFetch(
+      const response = await callOne(
         userId,
         `/knowledge?_id=${encodeURIComponent(actionId)}`,
       );
@@ -855,7 +881,7 @@ export function createOneConnect(
       }
     }
 
-    const response = await oneFetch(userId, `/passthrough${path}${query}`, {
+    const response = await callOne(userId, `/passthrough${path}${query}`, {
       method,
       headers,
       body,
@@ -864,27 +890,27 @@ export function createOneConnect(
     const rateLimit = rateLimitFrom(response.headers);
     if (!response.ok) {
       const refused = credential.refusal(response.status, text);
-      if (refused?.code === "reconnect_required") {
-        // One answers a call outside the grant with the same bare 403 it
-        // gives a consent that is gone. Asking what the grant reaches
-        // tells them apart: if that still answers, the consent stands
-        // and it was this call One refused.
-        if (await consentStands(userId, refused))
-          return {
-            status: response.status,
-            ok: false,
-            blockedByGrant: true,
-            refusal: "grant",
-            rateLimit,
-            data: text,
-          };
-        throw refused;
+      if (refused && isBareForbidden(response.status, text)) {
+        // One answers a call outside the grant with a bare 403, and older
+        // One APIs answered a consent that is gone the same way. Asking
+        // what the grant reaches tells them apart: if that still answers,
+        // the consent stands and it was this call One refused.
+        const verdict = await consentVerdict(userId);
+        if (verdict) throw verdict;
+        return {
+          status: response.status,
+          ok: false,
+          blockedByGrant: true,
+          refusal: "grant",
+          rateLimit,
+          data: text,
+        };
       }
-      // One refusing the credential is not an answer to the action.
+      // One refusing the credential is not an answer to the action: a
+      // revoked grant is never reported as "outside the grant".
       if (refused) throw refused;
-      // Token mode gets the same bare 403 for a call outside the grant,
-      // but the token reads it as nothing (a dead grant surfaces at the
-      // refresh), so it is told apart here the same way.
+      // One answers a call outside the grant with a bare 403. Key mode
+      // read it above; in token mode the same question is asked here.
       if (tokenCredential && isBareForbidden(response.status, text)) {
         if (await tokenGrantStands(userId))
           return {

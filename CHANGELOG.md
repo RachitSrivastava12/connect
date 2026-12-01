@@ -2,6 +2,21 @@
 
 Every release of `@withone/connect`. From 1.0, the package follows semantic versioning: a breaking change ships only in a major version. Before 1.0, a minor version could remove APIs an earlier minor had deprecated.
 
+## 1.1.0 · 2026-12-01
+
+### New
+- **`app_paused`.** A call for a paused app now throws `app_paused` (`403`), in key mode and from `getMcpToken`. It used to throw `reconnect_required`, which sent every user through a reconnect that could not help: the app's owner resumes it in the One dashboard, and users need not connect again.
+- **`invalid_key`.** A connect key One does not accept (wrong, deleted, or its app deleted) now throws `invalid_key` (`401`) instead of `request_failed`, from every call and from `getMcpToken`. The message says to make a new key on the app's page. In token mode, a refresh One refuses with `invalid_client` (a wrong or regenerated client secret, or a paused or deleted app) throws `invalid_key` too, and keeps the tokens.
+
+### Fixed
+- **A revoke reads as a revoke again.** One now answers a revoked grant with a JSON body (`No live grant connects this application to that user.`) where it used to send a bare `403 Forbidden`. The SDK only read the bare line, so a revoke came back as `request_failed` from `listConnections`, the catalog and `getActionKnowledge`, and `runAction` with `method` and `path` returned it as `blockedByGrant: true`, `refusal: "grant"`, as if the user had declined that one action. Every call now throws `reconnect_required`. A user who left the space they granted from reads the same. The bare `403` of older One APIs is still read.
+- **A refusal of the credential is never "the grant".** `runAction` no longer labels One's refusal of the key or token `refusal: "grant"`; only a call outside the grant (One's bare `403 Forbidden`) is.
+- **Token mode finds a revoke on the first failing call.** When One refuses the access token, the client refreshes the pair once and sends the call again. A revoked grant then throws `refresh_failed` (and clears the tokens) on that call, instead of each call failing with `401` until the token expired. `oneConnect.fetch` is unchanged and does not retry.
+
+### Docs
+- The bundled skill's error table adds `app_paused` and `invalid_key`, and its mode table says what a revoke and a pause throw in each mode.
+- The skill says a bare `cu_…` id reaches the space the user granted from (it said the personal space), and to name the config `one.connect.mts` when `package.json` says `"type": "commonjs"`.
+
 ## 1.0.1 · 2026-11-27
 
 ### Docs

@@ -440,17 +440,33 @@ describe("refresh", () => {
     expect(store.tokens.has("u1")).toBe(true);
   });
 
-  it("keeps the tokens on a refusal that is not about the grant", async () => {
+  it("keeps the tokens when One refuses the app rather than the grant", async () => {
+    const store = sharedStore();
+    store.tokens.set("u1", expiring());
+    const oneConnect = createOneConnect({ ...config, tokenStore: store });
+
+    // A wrong or regenerated client secret, or a paused app: One's token
+    // endpoint answers this, live, for a paused app.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "invalid_client" }), { status: 401 }),
+    );
+    const error = await oneConnect.getAccessToken("u1").catch((e) => e);
+    expect(error).toMatchObject({ code: "invalid_key", status: 401 });
+    expect(error.message).toMatch(/client id and secret/);
+    expect(store.tokens.has("u1")).toBe(true);
+  });
+
+  it("keeps the tokens on a refusal that is not about the grant or the app", async () => {
     const store = sharedStore();
     store.tokens.set("u1", expiring());
     const oneConnect = createOneConnect({ ...config, tokenStore: store });
 
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: "invalid_client" }), { status: 401 }),
+      new Response(JSON.stringify({ error: "server_error" }), { status: 500 }),
     );
     await expect(oneConnect.getAccessToken("u1")).rejects.toMatchObject({
       code: "request_failed",
-      status: 401,
+      status: 500,
     });
     expect(store.tokens.has("u1")).toBe(true);
   });

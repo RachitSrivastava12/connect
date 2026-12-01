@@ -24,9 +24,9 @@ code; the package shows fixed text for it.
 | What you see | Cause and fix |
 |---|---|
 | `not_connected` for a user who did connect | `loadUser` returned null, or a value the package did not write. Store the string exactly as `saveUser` received it. |
-| One user's calls throw `reconnect_required` | They revoked the app. Ask them to connect again. The stored string is kept, and the package saves it again when they do. |
-| Every user's calls throw `reconnect_required` | The app is deactivated, or the connect key is for another environment. Check that the app is active in the dashboard and that the key is this environment's. |
-| Every call throws `request_failed`: "One did not accept the connect key" | The key is not this app's, or it was revoked. The human creates a key on the app's page and updates `ONE_CONNECT_KEY`. |
+| One user's calls throw `reconnect_required` | They revoked the app, or left the space they granted from. Ask them to connect again. The stored string is kept, and the package saves it again when they do. |
+| Every call throws `app_paused` | The app is paused. The human resumes it on the app's page in the dashboard. Users need not connect again. |
+| Every call throws `invalid_key` | Key mode: the key is not this app's, it was deleted, or the app was deleted. The human creates a key on the app's page and updates `ONE_CONNECT_KEY`. Token mode: the client secret is wrong or was regenerated, or the app is paused; check the app in the dashboard. |
 | A call returns `403` with `blockedByGrant: true` | The action is outside what the user granted. Ask for it in `one.connect.ts` (or the permission set); users see new tools the next time they connect. |
 | A call returns `403` with `blockedByGrant: false` | The provider's own answer, not One's. Read `reply.data`. |
 | A call returns `402` with `refusal: "plan_limit"` | The app's One plan is at its monthly limit, counted across all of its users. It is not about this user or their grant. The human upgrades the plan in the dashboard, or calls work again in the next billing period. Do not ask users to reconnect. |
