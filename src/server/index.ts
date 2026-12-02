@@ -744,19 +744,16 @@ export function createOneConnect(
     };
     const pages = Math.min(Math.max(page1.pages ?? 1, 1), CATALOG_MAX_PAGES);
     const rest = await Promise.all(
-      Array.from({ length: pages - 1 }, (_, index) =>
-        callOne(userId, pageUrl(index + 2))
-          .then((response) =>
-            response.ok
-              ? (response.json() as Promise<{
-                  rows?: Record<string, unknown>[];
-                }>)
-              : null,
-          )
-          .catch(() => null),
-      ),
+      Array.from({ length: pages - 1 }, async (_, index) => {
+        const response = await callOne(userId, pageUrl(index + 2));
+        if (!response.ok)
+          throw await catalogRefusal(userId, "action catalog", response);
+        return (await response.json()) as {
+          rows?: Record<string, unknown>[];
+        };
+      }),
     );
-    return slim([page1, ...rest].flatMap((page) => page?.rows ?? []));
+    return slim([page1, ...rest].flatMap((page) => page.rows ?? []));
   };
 
   /** The actions that fit a request in words, best first: One's search,

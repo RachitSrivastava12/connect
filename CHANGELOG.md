@@ -2,6 +2,11 @@
 
 Every release of `@withone/connect`. From 1.0, the package follows semantic versioning: a breaking change ships only in a major version. Before 1.0, a minor version could remove APIs an earlier minor had deprecated.
 
+## Unreleased
+
+### Fixed
+- **Incomplete action catalogs on page failures.** `listActions` now fails when a later page is refused, unreachable, or malformed, rather than returning the pages it managed to load. Later-page refusals use the same error classification as the first page, including token refresh failures after a revoked grant.
+
 ## 1.1.0 · 2026-12-01
 
 ### New
